@@ -1,0 +1,25 @@
+{
+  "project": "ghidra",
+  "github": "poslogica/ai-reverse-engineering",
+  "forkRoot": "..",
+  "targets": {
+    "compose": {
+      "file": "sidecar/docker-compose.yml",
+      "project": "ghidra"
+    }
+  },
+  "uses": {
+    "ghidra": {},
+    "ghidra-rest": {
+      "Services": {
+        "compose": ["ghidra"]
+      }
+    }
+  },
+  "images": [],
+  "scan": {
+    "scanners": ["trivy", "grype"],
+    "failOn": ["Critical", "High"],
+    "reportDir": "security/reports"
+  }
+}

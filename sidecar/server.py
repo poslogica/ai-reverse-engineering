@@ -17,6 +17,11 @@ Environment:
     ANALYSIS_TIMEOUT        seconds per analysis, default 1800
     RETENTION_SECONDS       how long finished jobs are kept, default 86400
     API_KEY                 when set, require Authorization: Bearer <key>
+    SHARED_DATA_DIR         read-only directory the MCP `analyze` tool may read
+                            from (default /app/data)
+
+The same port also serves MCP over Streamable HTTP at POST /mcp, alongside
+the REST /v1 API, so an agent can use the analysis as MCP tools.
 """
 
 import base64
@@ -38,6 +43,7 @@ MAX_UPLOAD = int(os.environ.get("MAX_UPLOAD_SIZE", str(512 << 20)))
 ANALYSIS_TIMEOUT = int(os.environ.get("ANALYSIS_TIMEOUT", "1800"))
 RETENTION = int(os.environ.get("RETENTION_SECONDS", "86400"))
 API_KEY = os.environ.get("API_KEY", "")
+SHARED_DATA_DIR = os.path.realpath(os.environ.get("SHARED_DATA_DIR", "/app/data"))
 
 UPLOADS = os.path.join(DATA_DIR, "uploads")
 PROJECTS = os.path.join(DATA_DIR, "projects")
@@ -51,6 +57,64 @@ BY_SHA = {}
 QUEUE = queue.Queue()
 VERSION = "1.0.0"
 PYGHIDRA_VERSION = getattr(pyghidra, "__version__", "unknown")
+MCP_PROTOCOL = "2025-06-18"
+MCP_PROTOCOLS = {"2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"}
+MCP_SESSIONS = {}
+
+
+def mcp_tools():
+    def tool(name, description, properties=None, required=None):
+        schema = {"type": "object", "properties": properties or {}, "additionalProperties": False}
+        if required:
+            schema["required"] = required
+        return {"name": name, "description": description, "inputSchema": schema}
+
+    job_id = {"type": "string", "description": "Job id returned by analyze"}
+    address = {"type": "string", "description": "Function address, e.g. 0x100000f20"}
+    offset = {"type": "integer", "minimum": 0, "description": "Result offset (default 0)"}
+    limit = {"type": "integer", "minimum": 1, "maximum": 2000, "description": "Page size (default 200)"}
+    return [
+        tool("status", "Health, version and capabilities of this Ghidra sidecar."),
+        tool(
+            "analyze",
+            "Queue static analysis of a file under the shared read-only data directory "
+            "(/app/data). Returns a job id; poll job until status is done.",
+            {"path": {"type": "string", "description": "Absolute path under /app/data"}},
+            ["path"],
+        ),
+        tool("job", "Status of an analysis job, including its summary when done.", {"job_id": job_id}, ["job_id"]),
+        tool("summary", "Summary of a finished analysis: architecture, entry point, counts.", {"job_id": job_id}, ["job_id"]),
+        tool(
+            "functions",
+            "Functions of a finished analysis, optionally filtered by name or address.",
+            {"job_id": job_id, "q": {"type": "string"}, "offset": offset, "limit": limit},
+            ["job_id"],
+        ),
+        tool(
+            "strings",
+            "Defined strings of a finished analysis, shortest first excluded by min_length.",
+            {"job_id": job_id, "min_length": {"type": "integer", "minimum": 0}, "offset": offset, "limit": limit},
+            ["job_id"],
+        ),
+        tool("imports", "External imports of a finished analysis.", {"job_id": job_id, "offset": offset, "limit": limit}, ["job_id"]),
+        tool(
+            "security",
+            "Deterministic attack-surface ranking of a finished analysis.",
+            {
+                "job_id": job_id,
+                "band": {"type": "string", "enum": ["critical", "high", "medium", "low"]},
+                "category": {"type": "string"},
+                "q": {"type": "string"},
+                "min_score": {"type": "integer", "minimum": 0, "maximum": 10},
+                "offset": offset,
+                "limit": limit,
+            },
+            ["job_id"],
+        ),
+        tool("decompile", "Decompile one function of a finished analysis.", {"job_id": job_id, "address": address}, ["job_id", "address"]),
+        tool("xrefs", "References to an address in a finished analysis.", {"job_id": job_id, "address": address}, ["job_id", "address"]),
+        tool("cancel", "Cancel a queued or running analysis job.", {"job_id": job_id}, ["job_id"]),
+    ]
 
 # Deterministic attack-surface prior: dangerous callees weigh more than size.
 WEIGHTS = {
@@ -279,6 +343,80 @@ def close_project(project):
         pass
 
 
+def queue_job(name, data):
+    """Queue one analysis, reusing a live job for identical bytes."""
+    sha = hashlib.sha256(data).hexdigest()
+    existing = BY_SHA.get(sha)
+    if existing and existing["status"] != "failed":
+        return existing, True
+    job_id = uuid.uuid4().hex[:12]
+    with open(os.path.join(UPLOADS, job_id + ".bin"), "wb") as fh:
+        fh.write(data)
+    job = {
+        "job_id": job_id,
+        "status": "queued",
+        "file_name": os.path.basename(name or "upload.bin"),
+        "sha256": sha,
+        "created_at": now(),
+    }
+    JOBS[job_id] = job
+    BY_SHA[sha] = job
+    QUEUE.put(job)
+    return job, False
+
+
+def mcp_result(payload):
+    return {
+        "content": [{"type": "text", "text": json.dumps(payload)}],
+        "structuredContent": payload,
+    }
+
+
+def mcp_error(message):
+    return {"content": [{"type": "text", "text": message}], "isError": True}
+
+
+def mcp_job(job_id):
+    job = JOBS.get(job_id)
+    if not job:
+        raise ValueError("job not found")
+    return job
+
+
+def mcp_done(job_id):
+    job = mcp_job(job_id)
+    if job["status"] != "done":
+        raise ValueError(f"job is {job['status']}")
+    result = result_json(job)
+    if result is None:
+        raise ValueError("job result not found")
+    return job, result
+
+
+def mcp_page(args, items):
+    offset = max(0, int(args.get("offset") or 0))
+    limit = int(args.get("limit") or 200)
+    limit = max(1, min(limit, 2000))
+    return items[offset : offset + limit], offset, limit
+
+
+def read_shared_path(path):
+    """Read a regular file under SHARED_DATA_DIR, refusing anything else."""
+    if not isinstance(path, str) or not path:
+        raise ValueError("path is required")
+    if not os.path.isabs(path):
+        raise ValueError("path must be absolute")
+    real = os.path.realpath(path)
+    if os.path.commonpath([SHARED_DATA_DIR, real]) != SHARED_DATA_DIR:
+        raise ValueError(f"path is outside {SHARED_DATA_DIR}")
+    if not os.path.isfile(real):
+        raise ValueError("path is not a regular file")
+    if os.path.getsize(real) > MAX_UPLOAD:
+        raise ValueError("file exceeds the upload size limit")
+    with open(real, "rb") as fh:
+        return fh.read()
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "ghidra-sidecar/" + VERSION
 
@@ -299,11 +437,176 @@ class Handler(BaseHTTPRequestHandler):
             return False
         return True
 
-    def do_GET(self):
-        if not self.authorize():
+    # ---------- MCP over Streamable HTTP ----------
+
+    def mcp_session_id(self):
+        return self.headers.get("Mcp-Session-Id") or getattr(self, "_mcp_session", "")
+
+    def send_mcp(self, payload, code=200):
+        session = self.mcp_session_id()
+        if payload is None:
+            self.send_response(202)
+            if session:
+                self.send_header("Mcp-Session-Id", session)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
             return
+        body = json.dumps(payload).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        if session:
+            self.send_header("Mcp-Session-Id", session)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def mcp_handle(self, request):
+        if not isinstance(request, dict) or request.get("jsonrpc") != "2.0":
+            return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "invalid request"}}
+        method = request.get("method")
+        ident = request.get("id")
+        params = request.get("params") or {}
+        if method == "initialize":
+            version = params.get("protocolVersion")
+            if version not in MCP_PROTOCOLS:
+                version = MCP_PROTOCOL
+            session = uuid.uuid4().hex
+            MCP_SESSIONS[session] = version
+            self._mcp_session = session
+            return {
+                "jsonrpc": "2.0",
+                "id": ident,
+                "result": {
+                    "protocolVersion": version,
+                    "capabilities": {"tools": {"listChanged": False}},
+                    "serverInfo": {"name": "ghidra", "version": VERSION},
+                    "instructions": (
+                        "Static binary analysis with Ghidra. Call analyze with a file under "
+                        "the shared data directory (/app/data), poll job until done, then query "
+                        "summary, functions, strings, imports, security, decompile or xrefs. "
+                        "Analysis never executes the target."
+                    ),
+                },
+            }
+        if method in ("notifications/initialized", "notifications/cancelled"):
+            return None
+        if method == "ping":
+            return {"jsonrpc": "2.0", "id": ident, "result": {}}
+        if method == "tools/list":
+            return {"jsonrpc": "2.0", "id": ident, "result": {"tools": mcp_tools()}}
+        if method == "tools/call":
+            try:
+                result = self.mcp_call(params.get("name", ""), params.get("arguments") or {})
+            except Exception as exc:  # noqa: BLE001 - the tool failure is the answer
+                result = mcp_error(str(exc)[:2000])
+            return {"jsonrpc": "2.0", "id": ident, "result": result}
+        if "id" not in request:
+            return None
+        return {"jsonrpc": "2.0", "id": ident, "error": {"code": -32601, "message": f"method not found: {method}"}}
+
+    def mcp_post(self):
+        length = int(self.headers.get("Content-Length", "0") or 0)
+        if length <= 0 or length > (8 << 20):
+            return self.send_mcp({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "invalid body size"}})
+        try:
+            payload = json.loads(self.rfile.read(length))
+        except (ValueError, UnicodeDecodeError):
+            return self.send_mcp({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "parse error"}})
+        if isinstance(payload, list):
+            replies = [reply for reply in (self.mcp_handle(item) for item in payload) if reply is not None]
+            return self.send_mcp(replies or None)
+        return self.send_mcp(self.mcp_handle(payload))
+
+    def mcp_call(self, name, args):
+        if not isinstance(args, dict):
+            args = {}
+        if name == "status":
+            return mcp_result(
+                {
+                    "status": "ok",
+                    "version": VERSION,
+                    "ghidra": PYGHIDRA_VERSION,
+                    "shared_data_dir": SHARED_DATA_DIR,
+                    "max_upload_size": MAX_UPLOAD,
+                }
+            )
+        if name == "analyze":
+            path = args.get("path")
+            data = read_shared_path(path)
+            job, cache = queue_job(os.path.basename(path), data)
+            return mcp_result(
+                {
+                    "job_id": job["job_id"],
+                    "status": job["status"],
+                    "cache_hit": cache,
+                    "file_name": job["file_name"],
+                    "sha256": job["sha256"],
+                    "path": path,
+                }
+            )
+        if name == "job":
+            return mcp_result(job_public(mcp_job(args.get("job_id", ""))))
+        if name == "cancel":
+            job = mcp_job(args.get("job_id", ""))
+            if job["status"] in ("queued", "running"):
+                job["status"] = "cancelled"
+            return mcp_result(job_public(job))
+        if name == "summary":
+            _, result = mcp_done(args.get("job_id", ""))
+            return mcp_result(result["summary"])
+        if name == "functions":
+            _, result = mcp_done(args.get("job_id", ""))
+            items = result["functions"]
+            q = (args.get("q") or "").strip().lower()
+            if q:
+                items = [f for f in items if q in f["name"].lower() or q in f["address"].lower()]
+            page, _, _ = mcp_page(args, items)
+            return mcp_result({"functions": page, "total": len(items)})
+        if name == "strings":
+            _, result = mcp_done(args.get("job_id", ""))
+            items = result["strings"]
+            min_length = int(args.get("min_length") or 0)
+            if min_length:
+                items = [s for s in items if s["length"] >= min_length]
+            page, _, _ = mcp_page(args, items)
+            return mcp_result({"strings": page, "total": len(items)})
+        if name == "imports":
+            _, result = mcp_done(args.get("job_id", ""))
+            items = result["imports"]
+            page, _, _ = mcp_page(args, items)
+            return mcp_result({"imports": page, "total": len(items)})
+        if name == "security":
+            _, result = mcp_done(args.get("job_id", ""))
+            items = result["security"]
+            band = args.get("band") or ""
+            category = args.get("category") or ""
+            q = (args.get("q") or "").strip().lower()
+            min_score = int(args.get("min_score") or 0)
+            if band:
+                items = [f for f in items if f["band"] == band]
+            if category:
+                items = [f for f in items if category in f["categories"]]
+            if q:
+                items = [f for f in items if q in f["name"].lower() or q in f["address"].lower()]
+            if min_score:
+                items = [f for f in items if f["score"] >= min_score]
+            page, _, _ = mcp_page(args, items)
+            return mcp_result({"functions": page, "total": len(items)})
+        if name == "decompile":
+            job = mcp_done(args.get("job_id", ""))[0]
+            return mcp_result(self.decompile(job, args.get("address", "")))
+        if name == "xrefs":
+            job = mcp_done(args.get("job_id", ""))[0]
+            return mcp_result(self.xrefs(job, args.get("address", "")))
+        raise ValueError(f"unknown tool: {name}")
+
+    def do_GET(self):
         parts = urlsplit(self.path)
         path = unquote(parts.path)
+        if path == "/mcp":
+            return self.send_json(405, {"error": "MCP over Streamable HTTP uses POST /mcp"})
+        if not self.authorize():
+            return
         query = parse_qs(parts.query)
         try:
             self.route_get(path, query)
@@ -311,14 +614,28 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(500, {"error": str(exc)})
 
     def do_POST(self):
-        if not self.authorize():
-            return
         parts = urlsplit(self.path)
         path = unquote(parts.path)
+        if path == "/mcp":
+            return self.mcp_post()
+        if not self.authorize():
+            return
         try:
             self.route_post(path)
         except Exception as exc:  # noqa: BLE001
             self.send_json(500, {"error": str(exc)})
+
+    def do_DELETE(self):
+        path = unquote(urlsplit(self.path).path)
+        if path == "/mcp":
+            session = self.headers.get("Mcp-Session-Id")
+            if session:
+                MCP_SESSIONS.pop(session, None)
+            self.send_response(204)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        self.send_json(404, {"error": "not found"})
 
     def page(self, query, items):
         offset = int(query.get("offset", ["0"])[0] or 0)
@@ -480,32 +797,18 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(400, {"error": 'expected multipart field "file"'})
         if not data:
             return self.send_json(400, {"error": "empty upload"})
-        sha = hashlib.sha256(data).hexdigest()
-        existing = BY_SHA.get(sha)
-        if existing and existing["status"] != "failed":
+        job, cache = queue_job(name, data)
+        if cache:
             return self.send_json(
                 200,
                 {
-                    "job_id": existing["job_id"],
-                    "status": existing["status"],
+                    "job_id": job["job_id"],
+                    "status": job["status"],
                     "cache_hit": True,
-                    "reused_job_id": existing["job_id"],
+                    "reused_job_id": job["job_id"],
                 },
             )
-        job_id = uuid.uuid4().hex[:12]
-        with open(os.path.join(UPLOADS, job_id + ".bin"), "wb") as fh:
-            fh.write(data)
-        job = {
-            "job_id": job_id,
-            "status": "queued",
-            "file_name": os.path.basename(name or "upload.bin"),
-            "sha256": sha,
-            "created_at": now(),
-        }
-        JOBS[job_id] = job
-        BY_SHA[sha] = job
-        QUEUE.put(job)
-        return self.send_json(200, {"job_id": job_id, "status": "queued"})
+        return self.send_json(200, {"job_id": job["job_id"], "status": "queued"})
 
     def decompile(self, job, addr):
         from ghidra.util.task import ConsoleTaskMonitor

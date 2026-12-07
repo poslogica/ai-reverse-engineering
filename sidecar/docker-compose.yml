@@ -1,0 +1,63 @@
+# Ghidra as its own compose project: the /v1 REST API and the MCP endpoint on
+# the shared external `ghidra-mcp` network that ARTEX joins.
+#
+#   docker network create ghidra-mcp        # once, shared with ARTEX
+#   ARTEX_DATA_DIR=/path/to/artex/data \
+#     docker compose -f sidecar/docker-compose.yml -p ghidra up -d
+#
+# ARTEX_DATA_DIR is the ARTEX data directory mounted read-only at /app/data,
+# so the MCP analyze tool can read a file the agent saved in its run directory
+# (translate /workspace/<path> to /app/data/tasks/<task>/<path>). It defaults
+# to the sibling ARTEX checkout.
+#
+# There is no host port: the sidecar has no authentication of its own, so only
+# containers on ghidra-mcp reach it.
+
+services:
+  ghidra:
+    # Built locally by basewarden from the catalogue's ghidra + ghidra-rest
+    # entries; nothing is pulled from a registry at run time.
+    image: basewarden-ghidra-rest:basewarden
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        OS_PATCH_WEEK: ${OS_PATCH_WEEK:-unset}
+        COMMIT_ID: ${GHIDRA_REST_COMMIT_ID:-unknown}
+        GHIDRA_BASE: basewarden-ghidra:basewarden
+    networks:
+      - ghidra-mcp
+    volumes:
+      - ghidra-data:/data/ghidra_projects
+      - ${ARTEX_DATA_DIR:-../../artex/data}:/app/data:ro
+    # Read-only root filesystem with bounded tmpfs scratch dirs for Ghidra
+    # JVM/temp files; the image runs as uid/gid 1001 with HOME=/home/ghidra,
+    # so mount /home/ghidra directly (never /home) with matching ownership.
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=512m
+      - /var/tmp:rw,noexec,nosuid,size=128m
+      - /home/ghidra:rw,nosuid,size=128m,uid=1001,gid=1001,mode=0700
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    pids_limit: 256
+    mem_limit: 4g
+    cpus: 2.0
+    environment:
+      # One analysis at a time: Ghidra already uses every core it can, and a
+      # queued job costs nothing but a poll.
+      MAX_CONCURRENT_ANALYSES: "1"
+      # Uploads larger than this are refused by the sidecar, not truncated.
+      MAX_UPLOAD_SIZE: "536870912"
+      # The MCP analyze tool may read only this directory.
+      SHARED_DATA_DIR: /app/data
+    restart: unless-stopped
+
+networks:
+  ghidra-mcp:
+    external: true
+
+volumes:
+  ghidra-data:
