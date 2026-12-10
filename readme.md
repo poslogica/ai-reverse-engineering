@@ -25,34 +25,32 @@ starting if `API_BASE` or `MODEL_NAME` is missing; `API_KEY=not-used` remains
 valid for local/keyless providers. The stack starts both services. Open
 http://127.0.0.1:5000.
 
-To run only the Ghidra service:
+To run only the Ghidra service, build the sidecar image first:
 
 ```bash
-docker pull biniamfd/ghidra-headless-rest:latest   # ensure the newest image
+basewarden -C . build        # sidecar/Dockerfile, on top of basewarden-ghidra
 
 docker run --rm \
   -p 127.0.0.1:9090:9090 \
-  -v "$(pwd)/data:/data/ghidra_projects" \
+  -v "$(pwd)/data/ghidra_projects:/data/ghidra_projects" \
   --security-opt no-new-privileges:true \
-  biniamfd/ghidra-headless-rest:latest
+  basewarden-ghidra-rest:basewarden
 ```
 
-For a reproducible pin, use the tested release digest instead of `latest`:
+The image runs as uid 1001, so on a native Linux engine give
+`data/ghidra_projects` that ownership. For a reproducible pin, deploy with the
+immutable tag basewarden records (`basewarden provenance`) or with the generated
+`docker-compose.pinned.yml` overlay.
 
-```bash
-docker run --rm \
-  -p 127.0.0.1:9090:9090 \
-  -v "$(pwd)/data:/data/ghidra_projects" \
-  --security-opt no-new-privileges:true \
-  biniamfd/ghidra-headless-rest:1.2.1@sha256:971591a3a8448d8ed969079b452306e806f36079c3ddd298f4a618d6e2f1442d
-```
+The upstream closed image still works: set `GHIDRA_IMAGE` in `.env` to
+`biniamfd/ghidra-headless-rest:1.2.1@sha256:971591a3...`.
 
 ## Prerequisites
 
 - Docker and Docker Compose (for the Quick Start path), or Python 3.10+ and
   Node.js 18+ (for running from source).
 - An OpenAI-compatible LLM endpoint (local or hosted) and model name.
-- The public Ghidra image: `biniamfd/ghidra-headless-rest:latest`.
+- The Ghidra sidecar image, built locally by basewarden (`basewarden -C . build`); the upstream `biniamfd/ghidra-headless-rest` image is optional via `GHIDRA_IMAGE`.
 
 ## Essential environment variables
 
@@ -66,7 +64,7 @@ list and defaults.
 | `MODEL_NAME` | required | Model id expected by the configured endpoint. Compose fails early when absent. |
 | `LLM_STREAM` | `auto` | Streaming transport: `auto` (stream, fall back to blocking once on a pre-output compatibility error), `true` (always stream), `false` (always blocking). |
 | `GHIDRA_API_BASE` | `http://127.0.0.1:9090` | Ghidra service base URL. |
-| `GHIDRA_IMAGE` | `biniamfd/ghidra-headless-rest:1.2.1@sha256:971591a3...` | Tested release pinned by immutable digest. `:latest` also resolves to this digest; override to pin a different release. |
+| `GHIDRA_IMAGE` | `basewarden-ghidra-rest:basewarden` | Ghidra service image. Defaults to the sidecar this repository builds; set the upstream closed image (`biniamfd/ghidra-headless-rest:1.2.1@sha256:971591a3...`) to run that instead. |
 | `HOST` / `PORT` | `127.0.0.1` / `5000` | Dev-server bind. |
 | `MAX_UPLOAD_BYTES` | `104857600` | Upload size cap. |
 | `CHATS_DIR` | `webui/chats` | Chat history directory. |
