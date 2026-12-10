@@ -1,15 +1,15 @@
 # Biniam Demissie
-# Phase 7: maintainer-owned web image. Non-root, pinned base, gunicorn, debug
-# off, healthcheck. Root filesystem is read-only in compose; only the chats and
-# log mounts are writable.
+# Phase 7: maintainer-owned web image. Non-root, built on the project's
+# python-3.12 base, gunicorn, debug off, healthcheck. Root filesystem is
+# read-only in compose; only the chats and log mounts are writable.
 #
-# Pin the base image by exact tag here. At release, replace the tag with the
-# immutable digest for full reproducibility, e.g.:
-#   FROM python:3.10.15-slim-bookworm@sha256:<digest-filled-at-release>
-# The digest is intentionally left as a documented TODO because it is
-# environment/registry-specific and must be captured at build time by the
-# maintainer, not guessed here.
-FROM python:3.10.15-slim-bookworm
+# The base is the catalogue's python-3.12 entry, built locally by basewarden
+# like every other image in this fork, so nothing is pulled from Docker Hub.
+# basewarden passes PYTHON_BASE from basewarden.json's baseArgs; a deployment
+# pins the immutable tag basewarden records for that base, e.g.
+#   basewarden-python-3.12:3.12.16-bw.2026-12-10T103032.4adc213a80cc
+ARG PYTHON_BASE=basewarden-python-3.12:basewarden
+FROM ${PYTHON_BASE}
 
 # No .pyc, unbuffered stdout for prompt logs.
 ENV PYTHONDONTWRITEBYTECODE=1 \
