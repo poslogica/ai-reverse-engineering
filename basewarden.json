@@ -14,9 +14,20 @@
       "Services": {
         "compose": ["ghidra"]
       }
-    }
+    },
+    "python-3.12": {}
   },
-  "images": [],
+  "baseArgs": {
+    "PYTHON_BASE": "basewarden-python-3.12:basewarden"
+  },
+  "images": [
+    {
+      "Name": "web",
+      "Dockerfile": "webui/Dockerfile",
+      "Tag": "revdeck-web:basewarden",
+      "Context": "."
+    }
+  ],
   "scan": {
     "scanners": ["trivy", "grype"],
     "failOn": ["Critical", "High"],
