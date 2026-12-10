@@ -3,4 +3,4 @@
 # Regenerate with: python3 scripts/pin-compose.py <project>
 services:
   ghidra:
-    image: basewarden-ghidra-rest:basewarden-bw.2026-12-10T110334.efa77efd00a1
+    image: basewarden-ghidra-rest:basewarden-bw.2026-12-10T110334.e3b0207dc7c3
