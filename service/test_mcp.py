@@ -1,4 +1,4 @@
-"""Tests for the MCP endpoint that shares the sidecar's port with /v1.
+"""Tests for the MCP endpoint that shares the service's port with /v1.
 
 They mock pyghidra so they run without Ghidra, and exercise the protocol
 shape, the tool catalog and the shared-path confinement; the analysis itself
@@ -23,7 +23,7 @@ if "pyghidra" not in sys.modules:
     sys.modules["pyghidra"] = fake
 
 SPEC = importlib.util.spec_from_file_location(
-    "ghidra_sidecar", os.path.join(os.path.dirname(__file__), "server.py")
+    "ghidra_service", os.path.join(os.path.dirname(__file__), "server.py")
 )
 server = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(server)
