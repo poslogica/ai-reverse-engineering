@@ -3,14 +3,14 @@
 # 127.0.0.1, debug is off, the web root filesystem is read-only with explicit
 # writable mounts, and resource/security limits are set.
 #
-# The Ghidra service image is the /v1 sidecar built locally by basewarden from
-# this repository's catalogue entries (sidecar/Dockerfile, on top of
+# The Ghidra service image is the /v1 REST + MCP service built locally by
+# basewarden from this repository's catalogue entries (service/Dockerfile, on top of
 # basewarden-ghidra); nothing is pulled from a registry at run time:
 #
 #   basewarden -C . build
 #
 # Set GHIDRA_IMAGE in .env to run the upstream closed image instead
-# (biniamfd/ghidra-headless-rest:1.2.1@sha256:971591a3...). See sidecar/README.md.
+# (biniamfd/ghidra-headless-rest:1.2.1@sha256:971591a3...). See service/README.md.
 services:
   ghidra:
     image: ${GHIDRA_IMAGE:-basewarden-ghidra-rest:basewarden}
@@ -20,12 +20,12 @@ services:
       # it locally aids debugging; drop this block for full isolation.
       - "127.0.0.1:9090:9090"
     volumes:
-      # The sidecar runs as uid/gid 1001; on a native Linux engine give this
+      # The service runs as uid/gid 1001; on a native Linux engine give this
       # host directory that ownership. Docker Desktop maps it for you.
       - ./data/ghidra_projects:/data/ghidra_projects
     environment:
       # ANALYSIS_TIMEOUT is understood by both images; DECOMPILE_TIMEOUT only
-      # by the upstream one (the sidecar bounds itself: one analysis at a time,
+      # by the upstream one (the service bounds itself: one analysis at a time,
       # MAX_UPLOAD_SIZE for uploads).
       ANALYSIS_TIMEOUT: "${ANALYSIS_TIMEOUT:-1800}"
       DECOMPILE_TIMEOUT: "${DECOMPILE_TIMEOUT:-30}"

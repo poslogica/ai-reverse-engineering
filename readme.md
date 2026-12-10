@@ -25,10 +25,10 @@ starting if `API_BASE` or `MODEL_NAME` is missing; `API_KEY=not-used` remains
 valid for local/keyless providers. The stack starts both services. Open
 http://127.0.0.1:5000.
 
-To run only the Ghidra service, build the sidecar image first:
+To run only the Ghidra service, build the service image first:
 
 ```bash
-basewarden -C . build        # sidecar/Dockerfile, on top of basewarden-ghidra
+basewarden -C . build        # service/Dockerfile, on top of basewarden-ghidra
 
 docker run --rm \
   -p 127.0.0.1:9090:9090 \
@@ -50,7 +50,7 @@ The upstream closed image still works: set `GHIDRA_IMAGE` in `.env` to
 - Docker and Docker Compose (for the Quick Start path), or Python 3.10+ and
   Node.js 18+ (for running from source).
 - An OpenAI-compatible LLM endpoint (local or hosted) and model name.
-- The Ghidra sidecar image, built locally by basewarden (`basewarden -C . build`); the upstream `biniamfd/ghidra-headless-rest` image is optional via `GHIDRA_IMAGE`.
+- The Ghidra service image, built locally by basewarden (`basewarden -C . build`); the upstream `biniamfd/ghidra-headless-rest` image is optional via `GHIDRA_IMAGE`.
 
 ## Essential environment variables
 
@@ -64,7 +64,7 @@ list and defaults.
 | `MODEL_NAME` | required | Model id expected by the configured endpoint. Compose fails early when absent. |
 | `LLM_STREAM` | `auto` | Streaming transport: `auto` (stream, fall back to blocking once on a pre-output compatibility error), `true` (always stream), `false` (always blocking). |
 | `GHIDRA_API_BASE` | `http://127.0.0.1:9090` | Ghidra service base URL. |
-| `GHIDRA_IMAGE` | `basewarden-ghidra-rest:basewarden` | Ghidra service image. Defaults to the sidecar this repository builds; set the upstream closed image (`biniamfd/ghidra-headless-rest:1.2.1@sha256:971591a3...`) to run that instead. |
+| `GHIDRA_IMAGE` | `basewarden-ghidra-rest:basewarden` | Ghidra service image. Defaults to the service this repository builds; set the upstream closed image (`biniamfd/ghidra-headless-rest:1.2.1@sha256:971591a3...`) to run that instead. |
 | `HOST` / `PORT` | `127.0.0.1` / `5000` | Dev-server bind. |
 | `MAX_UPLOAD_BYTES` | `104857600` | Upload size cap. |
 | `CHATS_DIR` | `webui/chats` | Chat history directory. |

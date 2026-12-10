@@ -1,4 +1,4 @@
-"""Ghidra analysis REST sidecar.
+"""Ghidra analysis REST and MCP service.
 
 A small, dependency-free HTTP service on top of PyGhidra, exposing the
 `/v1` API ARTEX's ghidra_* tools (and Rev Deck's client) expect: upload a
@@ -74,7 +74,7 @@ def mcp_tools():
     offset = {"type": "integer", "minimum": 0, "description": "Result offset (default 0)"}
     limit = {"type": "integer", "minimum": 1, "maximum": 2000, "description": "Page size (default 200)"}
     return [
-        tool("status", "Health, version and capabilities of this Ghidra sidecar."),
+        tool("status", "Health, version and capabilities of this Ghidra service."),
         tool(
             "analyze",
             "Queue static analysis of a file under the shared read-only data directory "
@@ -418,7 +418,7 @@ def read_shared_path(path):
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "ghidra-sidecar/" + VERSION
+    server_version = "ghidra-service/" + VERSION
 
     def log_message(self, fmt, *args):  # quieter logs
         pass
@@ -886,7 +886,7 @@ def main():
     threading.Thread(target=retention_loop, daemon=True).start()
     port = int(os.environ.get("PORT", "9090"))
     server = ThreadingHTTPServer(("0.0.0.0", port), Handler)
-    print(f"ghidra sidecar {VERSION} on :{port}, pyghidra {PYGHIDRA_VERSION}", flush=True)
+    print(f"ghidra service {VERSION} on :{port}, pyghidra {PYGHIDRA_VERSION}", flush=True)
     server.serve_forever()
 
 

@@ -4,7 +4,7 @@
   "forkRoot": "..",
   "targets": {
     "compose": {
-      "file": "sidecar/docker-compose.yml",
+      "file": "service/docker-compose.yml",
       "project": "ghidra"
     }
   },
