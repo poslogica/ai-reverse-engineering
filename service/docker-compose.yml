@@ -10,8 +10,9 @@
 # (translate /workspace/<path> to /app/data/tasks/<task>/<path>). It defaults
 # to the sibling ARTEX checkout.
 #
-# There is no host port: the service has no authentication of its own, so only
-# containers on ghidra-mcp reach it.
+# The service has no authentication of its own, so it must never be reachable
+# from the LAN: it stays on ghidra-mcp, plus a loopback-only host port so a
+# host-side MCP client (DSH) can attach. 127.0.0.1 only: no interface, no LAN.
 
 services:
   ghidra:
@@ -27,6 +28,8 @@ services:
         GHIDRA_BASE: basewarden-ghidra:basewarden
     networks:
       - ghidra-mcp
+    ports:
+      - "127.0.0.1:9090:9090"
     volumes:
       - ghidra-data:/data/ghidra_projects
       - ${ARTEX_DATA_DIR:-../../artex/data}:/app/data:ro
